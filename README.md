@@ -10,7 +10,7 @@ A small always-on-top window for Spotify on Windows. It shows the current song w
 - Song search with suggestions while you type; play a song now or queue it to play next
 - Switch from lyrics to the song's YouTube video
 - Says when you are offline and picks up again by itself when the connection returns
-- Opens when Spotify opens, hides when Spotify quits, and never covers more than a quarter of the screen
+- Opens when Spotify opens, hides when you close Spotify, and never covers more than a quarter of the screen
 
 ## Requirements
 

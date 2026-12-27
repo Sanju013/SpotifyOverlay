@@ -163,7 +163,7 @@ public partial class MainWindow : Window
                 open |= p.MainWindowHandle != 0;
             }
         if (open && !_spotifyWasOpen && !_float.IsVisible) ShowPlayer();
-        else if (pids.Count == 0 && _pids.Count > 0)
+        else if (!open && (_spotifyWasOpen || pids.Count == 0 && _pids.Count > 0)) // its X button can leave Spotify running unseen
         {
             Hide();
             _float.Hide();
