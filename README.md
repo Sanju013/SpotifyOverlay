@@ -86,4 +86,4 @@ The free key has a daily search limit.
 
 This is an unofficial, non-commercial project. It is not connected to Spotify, YouTube or LRCLIB.
 
-Made by Sanju Kasyap.
+Made by Sanju Kasyap. Released under the [MIT licence](LICENSE).
