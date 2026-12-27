@@ -85,3 +85,5 @@ The free key has a daily search limit.
 `app\SpotifyOverlay.exe --test` runs the self-check. Exit code 0 means it passed.
 
 This is an unofficial, non-commercial project. It is not connected to Spotify, YouTube or LRCLIB.
+
+Made by Sanju Kasyap.
