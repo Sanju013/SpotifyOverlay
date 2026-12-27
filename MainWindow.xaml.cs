@@ -1,0 +1,551 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+using Windows.Media.Control;
+
+namespace SpotifyOverlay;
+
+public partial class MainWindow : Window
+{
+    static readonly Brush Lit = Frozen("#FFFFFF"), PlayerDim = Frozen("#7F8A83"),
+        FloatDim = Frozen("#A6FFFFFF"), Accent = Frozen("#1ED760");
+
+    // ScrollViewer cannot animate its offset, so this property forwards to it.
+    static readonly DependencyProperty ScrollProperty = DependencyProperty.Register("Scroll", typeof(double), typeof(MainWindow),
+        new PropertyMetadata(0.0, (d, e) => ((MainWindow)d).LyricScroll.ScrollToVerticalOffset((double)e.NewValue)));
+
+    GlobalSystemMediaTransportControlsSessionManager? _manager;
+    GlobalSystemMediaTransportControlsSession? _session;
+    HashSet<int> _pids = [];
+    bool _spotifyWasOpen, _syncingVolume;
+    (string Artist, string Title)? _track;
+    CancellationTokenSource _load = new(), _search = new();
+    List<LyricLine> _lines = [];
+    int _current = -1;
+    TimeSpan _position;
+    long _positionAt;
+    bool _playing, _syncingSeek, _dragging;
+    DateTimeOffset _soughtAt;
+    readonly LyricsWindow _float;
+    Brush _dim = PlayerDim;
+    WebView2? _video;
+    bool _videoOn, _pausedForVideo, _pauseSeen;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        _float = new LyricsWindow(ShowPlayer, JumpToLyric);
+        var area = SystemParameters.WorkArea;
+        // Half the width by half the height keeps the window within 25% of the screen.
+        MaxWidth = area.Width / 2;
+        MaxHeight = area.Height / 2;
+        Left = area.Right - Width - 16;
+        Top = area.Bottom - Height - 16;
+        MouseLeftButtonDown += (_, e) => DragOrClick(this, e, JumpToLyric);
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible) CenterCurrent(false);
+            else CloseVideo(); // or it would play on unseen
+        };
+        LyricScroll.SizeChanged += (_, _) => CenterCurrent(false);
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        int round = 2; // DWMWCP_ROUND
+        DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 33, ref round, sizeof(int));
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        e.Cancel = true; // ignored when the app or Windows shuts down
+        Hide();
+    }
+
+    bool OnScreen => IsVisible || _float.IsVisible;
+
+    public void ShowPlayer()
+    {
+        _float.Hide();
+        if (LyricScroll.Parent != Body)
+        {
+            _float.Release();
+            Body.Children.Add(LyricScroll);
+            PaintLyrics();
+        }
+        Show();
+    }
+
+    void Float_Click(object sender, RoutedEventArgs e)
+    {
+        if (_videoOn) Video_Click(sender, e); // back to the song
+        Search.Clear();
+        ShowResults(false);
+        Body.Children.Remove(LyricScroll);
+        _float.Hold(LyricScroll);
+        PaintLyrics();
+        _float.Show();
+        Hide();
+    }
+
+    void PaintLyrics()
+    {
+        _dim = LyricScroll.Parent == Body ? PlayerDim : FloatDim; // grey is hard to read over other windows
+        for (int i = 0; i < _lines.Count; i++)
+            ((TextBlock)LyricPanel.Children[i]).Foreground = _lines[i].Time == null || i == _current ? Lit : _dim;
+    }
+
+    public async void Run()
+    {
+        for (int tick = 0; ; tick++)
+        {
+            if (!OnScreen) tick = 0;
+            // Listing processes is the dearest check, so every 2 seconds. The song is checked every second,
+            // and the ticks between only move the lyrics.
+            if (tick % 8 == 0) WatchSpotify();
+            if (OnScreen && tick % 4 == 0)
+            {
+                try { await Refresh(); }
+                catch (COMException) { _session = null; } // Spotify closed mid-call
+            }
+            if (OnScreen)
+            {
+                if (IsVisible) ShowPosition();
+                HighlightLyric();
+            }
+            await Task.Delay(OnScreen ? 250 : 2000);
+        }
+    }
+
+    void WatchSpotify()
+    {
+        var pids = new HashSet<int>();
+        bool open = false;
+        foreach (var p in Process.GetProcessesByName("Spotify"))
+            using (p)
+            {
+                pids.Add(p.Id);
+                open |= p.MainWindowHandle != 0;
+            }
+        if (open && !_spotifyWasOpen && !_float.IsVisible) ShowPlayer();
+        else if (pids.Count == 0 && _pids.Count > 0)
+        {
+            Hide();
+            _float.Hide();
+        }
+        _pids = pids;
+        _spotifyWasOpen = open;
+    }
+
+    async Task Refresh()
+    {
+        _manager ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+        _session = _manager.GetSessions().FirstOrDefault(s => s.SourceAppUserModelId.Contains("Spotify", StringComparison.OrdinalIgnoreCase));
+
+        Prev.IsEnabled = Play.IsEnabled = Next.IsEnabled = _session != null;
+        _playing = IsPlaying;
+        if (_session?.GetTimelineProperties() is { } time)
+        {
+            // Just after a jump Spotify still reports the old place, so keep ours until it catches up.
+            if (time.LastUpdatedTime >= _soughtAt || DateTimeOffset.Now - _soughtAt > TimeSpan.FromSeconds(2))
+            {
+                // Spotify reports its position only now and then, so add the time since.
+                _position = time.Position + (_playing ? DateTimeOffset.Now - time.LastUpdatedTime : TimeSpan.Zero);
+                _positionAt = Stopwatch.GetTimestamp();
+            }
+            if (Seek.Maximum != time.EndTime.TotalSeconds)
+            {
+                _syncingSeek = true; // a shorter song can push the value down
+                Seek.Maximum = time.EndTime.TotalSeconds;
+                _syncingSeek = false;
+                Length.Text = Clock(time.EndTime);
+            }
+        }
+        Seek.IsEnabled = Seek.Maximum > 0 && _session?.GetPlaybackInfo().Controls.IsPlaybackPositionEnabled == true;
+        ShowPlaying(_playing);
+        // Spotify playing again (play, next, another device) ends the video, so the two never sound together.
+        if (_pausedForVideo && !_playing) _pauseSeen = true;
+        else if (_pauseSeen && _playing) CloseVideo();
+        Video.IsEnabled = _track != null || _videoOn;
+
+        var level = IsVisible ? SpotifyVolume.Get(_pids) : null;
+        Volume.IsEnabled = level != null;
+        if (level != null && !Volume.IsMouseCaptureWithin)
+        {
+            _syncingVolume = true;
+            Volume.Value = Math.Round(level.Value * 100);
+            _syncingVolume = false;
+        }
+
+        var info = _session == null ? null : await _session.TryGetMediaPropertiesAsync();
+        (string, string)? track = string.IsNullOrEmpty(info?.Title) ? null : (info.Artist, info.Title);
+        if (track == _track && SongTitle.Text != "") return;
+        _track = track;
+        _soughtAt = default;
+        CloseVideo();
+        _load.Cancel();
+        _load = new();
+        SongTitle.Text = info?.Title is { Length: > 0 } t ? t : "Nothing playing";
+        SongArtist.Text = info?.Artist is { Length: > 0 } a ? a : "Press play in Spotify";
+        Art.ImageSource = null;
+        ShowLines([]);
+        if (track != null) LoadTrack(_session!, info!.Artist, info.Title, _load.Token);
+    }
+
+    async void LoadTrack(GlobalSystemMediaTransportControlsSession session, string artist, string title, CancellationToken ct)
+    {
+        try
+        {
+            ShowMessage("Looking for lyrics…");
+            await Task.Delay(700, ct); // Spotify sends the cover and length slightly after the title
+            var length = session.GetTimelineProperties().EndTime;
+            _ = LoadArt(session, ct);
+            var lines = await Lyrics.Fetch(artist, title, length, ct);
+            ct.ThrowIfCancellationRequested();
+            if (lines.Count > 0) ShowLines(lines);
+            else ShowMessage("No lyrics found for this song");
+        }
+        catch (Exception) when (ct.IsCancellationRequested) { } // a newer song took over
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
+        {
+            ShowMessage("Couldn't reach the lyrics service");
+        }
+        catch (COMException) { ShowMessage("Spotify stopped responding"); }
+    }
+
+    async Task LoadArt(GlobalSystemMediaTransportControlsSession session, CancellationToken ct)
+    {
+        try
+        {
+            var info = await session.TryGetMediaPropertiesAsync();
+            if (info.Thumbnail == null) return;
+            using var stream = (await info.Thumbnail.OpenReadAsync()).AsStreamForRead();
+            using var copy = new MemoryStream();
+            await stream.CopyToAsync(copy, ct);
+            copy.Position = 0;
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.DecodePixelWidth = 144;
+            image.StreamSource = copy;
+            image.EndInit();
+            image.Freeze();
+            if (!ct.IsCancellationRequested) Art.ImageSource = image;
+        }
+        catch (Exception ex) when (ex is COMException or IOException or NotSupportedException or OperationCanceledException) { } // keep the blank cover
+    }
+
+    bool IsPlaying => _session?.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+
+    void ShowPlaying(bool playing)
+    {
+        Play.Content = playing ? "\uE769" : "\uE768";
+        AutomationProperties.SetName(Play, playing ? "Pause" : "Play");
+    }
+
+    void ShowMessage(string text) => ShowLines([new(null, text)]);
+
+    void ShowLines(List<LyricLine> lines)
+    {
+        _lines = lines;
+        _current = -1;
+        LyricPanel.Children.Clear();
+        foreach (var line in lines)
+            LyricPanel.Children.Add(new TextBlock
+            {
+                Text = line.Text.Length > 0 ? line.Text : "♪",
+                Foreground = line.Time == null ? Lit : _dim,
+                FontSize = 17,
+                FontWeight = FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap,
+                Cursor = line.Time == null ? null : Cursors.Hand,
+                Margin = new Thickness(0, 4, 0, 4),
+            });
+        ScrollTo(0, false);
+    }
+
+    TimeSpan Position => _position + (_playing ? Stopwatch.GetElapsedTime(_positionAt) : TimeSpan.Zero);
+
+    static string Clock(TimeSpan t) => t.ToString(t.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss");
+
+    void ShowPosition()
+    {
+        if (_dragging && Mouse.LeftButton == MouseButtonState.Pressed) return;
+        _dragging = false;
+        double seconds = Math.Clamp(Math.Floor(Position.TotalSeconds), 0, Seek.Maximum);
+        if (seconds == Seek.Value) return; // redraw once a second, not on every tick
+        _syncingSeek = true;
+        Seek.Value = seconds;
+        _syncingSeek = false;
+    }
+
+    // While dragging only the time label moves; the song jumps on release. Keys jump at once.
+    void Seek_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        Elapsed.Text = Clock(TimeSpan.FromSeconds(e.NewValue));
+        if (_syncingSeek) return;
+        if (Mouse.LeftButton == MouseButtonState.Pressed) _dragging = true;
+        else SeekTo(e.NewValue);
+    }
+
+    void Seek_Released(object sender, MouseButtonEventArgs e)
+    {
+        if (!_dragging) return;
+        _dragging = false;
+        SeekTo(Seek.Value);
+    }
+
+    // DragMove returns when the button is released. Hands wobble, so a move of a few pixels is still a click.
+    public static void DragOrClick(Window window, MouseButtonEventArgs e, Action<object> click)
+    {
+        if (e.ButtonState != MouseButtonState.Pressed) return;
+        var (left, top) = (window.Left, window.Top);
+        window.DragMove();
+        if (Math.Abs(window.Left - left) > 4 || Math.Abs(window.Top - top) > 4) return;
+        window.Left = left;
+        window.Top = top;
+        click(e.OriginalSource);
+    }
+
+    void JumpToLyric(object clicked)
+    {
+        int i = clicked is TextBlock line ? LyricPanel.Children.IndexOf(line) : -1;
+        if (i >= 0 && Seek.IsEnabled && _lines[i].Time is { } time) SeekTo(time.TotalSeconds);
+    }
+
+    void SeekTo(double seconds)
+    {
+        _position = TimeSpan.FromSeconds(seconds);
+        _positionAt = Stopwatch.GetTimestamp();
+        _soughtAt = DateTimeOffset.Now;
+        Control(s => s.TryChangePlaybackPositionAsync(_position.Ticks));
+        HighlightLyric();
+    }
+
+    void HighlightLyric()
+    {
+        if (_session == null || _lines.Count == 0 || _lines[0].Time == null) return;
+        var position = Position;
+        int now = _lines.FindLastIndex(l => l.Time <= position);
+        if (now == _current) return;
+        if (_current >= 0) ((TextBlock)LyricPanel.Children[_current]).Foreground = _dim;
+        _current = now;
+        if (now >= 0) ((TextBlock)LyricPanel.Children[now]).Foreground = Lit;
+        CenterCurrent(true);
+    }
+
+    void CenterCurrent(bool smooth)
+    {
+        if (_lines.Count == 0 || _lines[0].Time == null) return;
+        if (_current < 0) { ScrollTo(0, smooth); return; }
+        var line = (TextBlock)LyricPanel.Children[_current];
+        LyricPanel.UpdateLayout();
+        double y = line.TranslatePoint(new Point(0, line.ActualHeight / 2), LyricPanel).Y;
+        ScrollTo(Math.Clamp(y - LyricScroll.ViewportHeight / 2, 0, LyricScroll.ScrollableHeight), smooth);
+    }
+
+    void ScrollTo(double offset, bool smooth)
+    {
+        bool animate = smooth && SystemParameters.ClientAreaAnimation;
+        var move = new DoubleAnimation(LyricScroll.VerticalOffset, offset, TimeSpan.FromMilliseconds(animate ? 300 : 0))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        };
+        Timeline.SetDesiredFrameRate(move, 30); // half the drawing work of 60
+        BeginAnimation(ScrollProperty, move);
+    }
+
+    async void Control(Func<GlobalSystemMediaTransportControlsSession, Windows.Foundation.IAsyncOperation<bool>> action)
+    {
+        try { if (_session != null) await action(_session); }
+        catch (COMException) { } // Spotify just closed; the next refresh updates the buttons
+    }
+
+    void Prev_Click(object sender, RoutedEventArgs e) => Control(s => s.TrySkipPreviousAsync());
+    void Next_Click(object sender, RoutedEventArgs e) => Control(s => s.TrySkipNextAsync());
+    void Play_Click(object sender, RoutedEventArgs e) => Control(s => s.TryTogglePlayPauseAsync());
+    void Close_Click(object sender, RoutedEventArgs e) => Hide();
+    void Quit_Click(object sender, RoutedEventArgs e) => Application.Current.Shutdown();
+
+    void Search_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape) Search.Clear();
+        else if (e.Key == Key.Down && ResultList.HasItems)
+        {
+            ResultList.SelectedIndex = 0;
+            ResultList.ScrollIntoView(ResultList.SelectedItem); // rows scrolled out of view do not exist yet
+            ResultList.UpdateLayout();
+            ((ListBoxItem)ResultList.ItemContainerGenerator.ContainerFromIndex(0)).Focus();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Enter && Search.Text.Trim() is { Length: > 0 } query)
+        {
+            CloseVideo();
+            RunSearch("Searching…", async ct =>
+            {
+                var songs = await SpotifyApi.Search(query, ct);
+                ct.ThrowIfCancellationRequested();
+                ResultNote.Text = songs.Count > 0 ? "" : "No songs found";
+                ResultList.ItemsSource = songs;
+            });
+        }
+    }
+
+    // Clearing the box brings the lyrics back.
+    void Search_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (Search.Text != "") return;
+        _search.Cancel();
+        ShowResults(false);
+    }
+
+    void Result_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (ItemsControl.ContainerFromElement(ResultList, (DependencyObject)e.OriginalSource) is ListBoxItem { Content: Song song }) PlaySong(song);
+    }
+
+    void Result_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && ResultList.SelectedItem is Song song) PlaySong(song);
+        else if (e.Key == Key.Escape) { Search.Clear(); Search.Focus(); }
+    }
+
+    void PlaySong(Song song) => RunSearch($"Playing {song.Title}…", async ct =>
+    {
+        await SpotifyApi.Play(song, ct);
+        ct.ThrowIfCancellationRequested();
+        Search.Clear();
+    });
+
+    async void RunSearch(string note, Func<CancellationToken, Task> work)
+    {
+        _search.Cancel();
+        _search = new();
+        var ct = _search.Token;
+        ResultList.ItemsSource = null;
+        ResultNote.Text = note;
+        ShowResults(true);
+        try { await work(ct); }
+        catch (Exception) when (ct.IsCancellationRequested) { } // a newer search took over
+        catch (Exception ex)
+        {
+            RemoveVideoView(); // it would cover the message
+            ResultNote.Text = ex is HttpRequestException or OperationCanceledException ? "Couldn't connect. Check your internet." : ex.Message;
+        }
+    }
+
+    void Video_Click(object sender, RoutedEventArgs e)
+    {
+        if (_videoOn)
+        {
+            bool resume = _pausedForVideo;
+            CloseVideo();
+            if (resume) Control(s => s.TryPlayAsync());
+            return;
+        }
+        if (_track is not { } song) return;
+        Search.Clear();
+        SetVideoOn(true);
+        RunSearch("Looking for the video…", async ct =>
+        {
+            string? id = await YouTube.FindId(song.Artist, song.Title, ct);
+            ct.ThrowIfCancellationRequested();
+            SearchBar.Visibility = SeekBar.Visibility = Visibility.Collapsed; // YouTube needs a player at least 200 pixels high
+            var view = _video = new WebView2 { DefaultBackgroundColor = System.Drawing.Color.Black };
+            Results.Children.Add(view);
+            try
+            {
+                var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(SpotifyApi.Folder, "web"),
+                    new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required"));
+                ct.ThrowIfCancellationRequested();
+                await view.EnsureCoreWebView2Async(env);
+            }
+            catch (WebView2RuntimeNotFoundException) { throw new UserMessageException("Video needs the Microsoft Edge WebView2 Runtime."); }
+            ct.ThrowIfCancellationRequested();
+            view.CoreWebView2.NewWindowRequested += (_, a) =>
+            {
+                a.Handled = true;
+                if (a.Uri.StartsWith("https://")) Process.Start(new ProcessStartInfo(a.Uri) { UseShellExecute = true })?.Dispose();
+            };
+            view.CoreWebView2.AddWebResourceRequestedFilter(YouTube.PlayerUrl + "*", CoreWebView2WebResourceContext.All);
+            view.CoreWebView2.WebResourceRequested += (_, a) => a.Response = view.CoreWebView2.Environment.CreateWebResourceResponse(
+                new MemoryStream(System.Text.Encoding.UTF8.GetBytes(YouTube.PlayerHtml(id!))), 200, "OK", "Content-Type: text/html; charset=utf-8");
+            // A video picked from the results opens in the plain player instead of YouTube's full page.
+            view.CoreWebView2.SourceChanged += (_, _) =>
+            {
+                if (YouTube.IdFromPage(view.CoreWebView2.Source) is not { } picked) return;
+                id = picked;
+                view.ZoomFactor = 1;
+                view.CoreWebView2.Navigate(YouTube.PlayerUrl);
+            };
+            if (id == null) view.ZoomFactor = 0.6; // YouTube's page is made for wider windows
+            view.CoreWebView2.Navigate(id == null ? YouTube.ResultsUrl(song.Artist, song.Title) : YouTube.PlayerUrl);
+            if (IsPlaying)
+            {
+                _pausedForVideo = true;
+                Control(s => s.TryPauseAsync());
+            }
+        });
+    }
+
+    void CloseVideo()
+    {
+        if (!_videoOn) return;
+        _search.Cancel();
+        RemoveVideoView();
+        _pausedForVideo = _pauseSeen = false;
+        SetVideoOn(false);
+        ShowResults(false);
+    }
+
+    void RemoveVideoView()
+    {
+        SearchBar.Visibility = SeekBar.Visibility = Visibility.Visible;
+        if (_video == null) return;
+        Results.Children.Remove(_video);
+        _video.Dispose(); // also ends its browser processes
+        _video = null;
+    }
+
+    void SetVideoOn(bool on)
+    {
+        _videoOn = on;
+        Video.Foreground = on ? Accent : Foreground;
+        AutomationProperties.SetName(Video, on ? "Switch to lyrics" : "Switch to video");
+    }
+
+    void ShowResults(bool show)
+    {
+        Results.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        LyricScroll.Visibility = show ? Visibility.Hidden : Visibility.Visible; // Hidden keeps its size for centring
+    }
+
+    void Volume_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_syncingVolume) SpotifyVolume.Set(_pids, (float)(e.NewValue / 100));
+    }
+
+    static Brush Frozen(string color)
+    {
+        var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
+        b.Freeze();
+        return b;
+    }
+
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
+}
