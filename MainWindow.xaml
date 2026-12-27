@@ -99,7 +99,7 @@
 
         <Border x:Name="SearchBar" Grid.Row="1" Margin="0,10,0,0" Height="30" CornerRadius="15" Background="#2A302C">
             <Grid Margin="12,0">
-                <TextBlock Text="Search songs, then press Enter" Foreground="#9AA39D" VerticalAlignment="Center" IsHitTestVisible="False">
+                <TextBlock Text="Search songs" Foreground="#9AA39D" VerticalAlignment="Center" IsHitTestVisible="False">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock">
                             <Setter Property="Visibility" Value="Collapsed"/>

@@ -30,6 +30,7 @@ public static class SpotifyApi
 
     static string? _access;
     static DateTime _accessEnds;
+    public static bool SignedIn => _access != null || ReadRefreshToken() != null;
     static readonly SemaphoreSlim Gate = new(1);
 
     public static async Task<List<Song>> Search(string query, CancellationToken ct)
@@ -111,7 +112,8 @@ public static class SpotifyApi
             using var r = await PostToken(new() { ["grant_type"] = "refresh_token", ["refresh_token"] = saved, ["client_id"] = id }, default); // not cancelled: the new token must be saved
             if (r.IsSuccessStatusCode) return await Keep(r, default);
             if (r.StatusCode != HttpStatusCode.BadRequest) r.EnsureSuccessStatusCode();
-            File.Delete(TokenFile); // expired (Spotify ends it after 6 months) or revoked: sign in again
+            File.Delete(TokenFile); // expired (Spotify ends it after 6 months) or revoked
+            throw new UserMessageException("Spotify signed you out. Press Enter in the search box to sign in again.");
         }
         return await SignIn(id, ct);
     }

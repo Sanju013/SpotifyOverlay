@@ -455,24 +455,37 @@ public partial class MainWindow : Window
         }
         else if (e.Key == Key.Enter && Search.Text.Trim() is { Length: > 0 } query)
         {
-            CloseVideo();
-            RunSearch("Searching…", async ct =>
-            {
-                var songs = await SpotifyApi.Search(query, ct);
-                ct.ThrowIfCancellationRequested();
-                ResultNote.Text = songs.Count > 0 ? "" : "No songs found";
-                ResultList.ItemsSource = songs;
-            });
+            FindSongs(query, typing: false);
         }
     }
 
-    // Clearing the box brings the lyrics back.
+    void FindSongs(string query, bool typing)
+    {
+        CloseVideo();
+        RunSearch("Searching…", keepList: typing, work: async ct =>
+        {
+            if (typing) await Task.Delay(300, ct); // one search per pause, not one per key
+            var songs = await SpotifyApi.Search(query, ct);
+            ct.ThrowIfCancellationRequested();
+            ResultNote.Text = songs.Count > 0 ? "" : "No songs found";
+            ResultList.ItemsSource = songs;
+        });
+    }
+
+    // Suggests songs while typing. Clearing the box brings the lyrics back.
     void Search_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (Search.Text != "") return;
+        string query = Search.Text.Trim();
+        if (query != "" && SpotifyApi.SignedIn)
+        {
+            FindSongs(query, typing: true);
+            return;
+        }
         _search.Cancel();
         _retrySearch = null;
-        ShowResults(false);
+        ResultList.ItemsSource = null;
+        ResultNote.Text = "Press Enter to search"; // typing alone never opens the sign-in page
+        ShowResults(query != "");
     }
 
     void Result_Click(object sender, MouseButtonEventArgs e)
@@ -494,20 +507,24 @@ public partial class MainWindow : Window
         Search.Clear();
     });
 
-    async void RunSearch(string note, Func<CancellationToken, Task> work, bool retry = true)
+    async void RunSearch(string note, Func<CancellationToken, Task> work, bool retry = true, bool keepList = false)
     {
         _search.Cancel();
         _retrySearch = null;
         _search = new();
         var ct = _search.Token;
-        ResultList.ItemsSource = null;
-        ResultNote.Text = note;
+        if (!keepList || !ResultList.HasItems)
+        {
+            ResultList.ItemsSource = null;
+            ResultNote.Text = note;
+        }
         ShowResults(true);
         try { await work(ct); }
         catch (Exception) when (ct.IsCancellationRequested) { } // a newer search took over
         catch (Exception ex)
         {
             RemoveVideoView(); // it would cover the message
+            ResultList.ItemsSource = null;
             if (ex is not (HttpRequestException or OperationCanceledException))
             {
                 ResultNote.Text = ex.Message;
@@ -516,7 +533,7 @@ public partial class MainWindow : Window
             CheckConnection();
             ResultNote.Text = _online ? "Couldn't connect. Try again."
                 : retry ? "You're offline. This will continue when you're back online." : "You're offline. Try again when you're back online.";
-            if (retry) _retrySearch = () => RunSearch(note, work);
+            if (retry) _retrySearch = () => RunSearch(note, work, keepList: keepList);
         }
     }
 
