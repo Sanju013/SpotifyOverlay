@@ -15,21 +15,20 @@ A small always-on-top window for Spotify on Windows. It shows the current song w
 ## Requirements
 
 - 64-bit Windows 10 (version 2004 or later) or Windows 11, with the Spotify desktop app
-- [.NET 10 SDK](https://dotnet.microsoft.com/download) to build it
 - Spotify Premium, for search and the queue only
 - [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), for video only (Windows 11 already has it)
 
 ## Install
 
-1. Download or clone this repository and open a terminal in its folder.
-2. Build it:
+1. **[Download the latest version](https://github.com/Sanju013/SpotifyOverlay/releases/latest)**: under **Assets**, click the file ending in `win-x64.zip`.
+2. Right-click the zip, choose **Extract All**, and keep the folder somewhere permanent, such as Documents.
+3. Open Spotify, then double-click `SpotifyOverlay.exe`.
 
-   ```
-   dotnet publish -c Release -o app
-   ```
+You do not need to install anything else. Windows may show "Windows protected your PC" because this free app is not signed. If you downloaded it from this page, choose **More info**, then **Run anyway**.
 
-3. Run `app\SpotifyOverlay.exe`. The overlay appears when Spotify is open.
-4. To start it with Windows, press Win+R, open `shell:startup` and put a shortcut to `app\SpotifyOverlay.exe` there. It stays hidden until Spotify opens.
+To start it with Windows, press Win+R, open `shell:startup` and put a shortcut to `SpotifyOverlay.exe` there. It stays hidden until Spotify opens.
+
+To update, quit the overlay and replace the folder with the new version. Your settings are kept.
 
 Controls, lyrics and volume work straight away. Search and the queue need the setup below.
 
@@ -65,7 +64,7 @@ The free key has a daily search limit.
 | Float only the lyrics | Click the microphone button |
 | Leave floating lyrics | Hover over them and click **Back to player** |
 | Hide the overlay | Click X |
-| Show it again | Run `app\SpotifyOverlay.exe` again |
+| Show it again | Run `SpotifyOverlay.exe` again |
 | Quit completely | Right-click the player and choose **Quit until next sign-in** |
 
 ## Good to know
@@ -84,9 +83,21 @@ The free key has a daily search limit.
 - Your Client ID, YouTube key and Spotify sign-in stay in `%LOCALAPPDATA%\SpotifyOverlay`, outside this folder. The sign-in is encrypted for your Windows account.
 - To remove everything, quit the overlay, then delete that folder, this folder and the startup shortcut.
 
-## Development
+## Build it yourself
 
-`app\SpotifyOverlay.exe --test` runs the self-check. Exit code 0 means it passed.
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download). Clone this repository, open a terminal in its folder and run:
+
+```
+dotnet publish -c Release -o app
+```
+
+This makes a small version in `app` that uses the .NET on your PC. `app\SpotifyOverlay.exe --test` runs the self-check; exit code 0 means it passed.
+
+The download is made with:
+
+```
+dotnet publish -c Release --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -o release
+```
 
 This is an unofficial, non-commercial project. It is not connected to Spotify, YouTube or LRCLIB.
 
