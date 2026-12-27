@@ -72,7 +72,7 @@ public static partial class Lyrics
         foreach (string raw in lrc.Split('\n'))
         {
             var stamps = Stamp().Matches(raw);
-            string text = Stamp().Replace(raw, "").Trim();
+            string text = WordStamp().Replace(Stamp().Replace(raw, ""), "").Trim();
             foreach (Match m in stamps)
                 lines.Add(new(TimeSpan.FromSeconds(int.Parse(m.Groups[1].Value) * 60
                     + double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture)), text));
@@ -81,6 +81,8 @@ public static partial class Lyrics
     }
 
     [GeneratedRegex(@"\[(\d{1,3}):(\d{1,2}(?:\.\d+)?)\]")] private static partial Regex Stamp();
+    // Some songs also time every word: "<00:36.29>Naa <00:36.99>suna".
+    [GeneratedRegex(@"<\d{1,3}:\d{1,2}(?:\.\d+)?>")] private static partial Regex WordStamp();
     [GeneratedRegex(@"\s+-\s.*$|\s*[\(\[].*?[\)\]]")] private static partial Regex Extras();
 
     public static void SelfTest()
@@ -92,6 +94,8 @@ public static partial class Lyrics
         Check(p[0] == new LyricLine(TimeSpan.FromSeconds(1), "twice"), "first line");
         Check(p[1].Text == "", "blank line kept");
         Check(p[3].Time == TimeSpan.FromSeconds(62.5), "minutes and fractions");
+        var words = Parse("[00:36.29] <00:36.290>Naa <00:36.992>suna <3 <00:40.1>");
+        Check(words.Count == 1 && words[0] == new LyricLine(TimeSpan.FromSeconds(36.29), "Naa suna <3"), "word times removed");
         Check(CleanTitle("Yellow - Remastered 2011") == "Yellow", "dash suffix");
         Check(CleanTitle("Song (feat. X)") == "Song", "brackets");
         Check(CleanTitle("(What)") == "(What)", "title that is only brackets");
