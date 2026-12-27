@@ -58,6 +58,7 @@ The free key has a daily search limit.
 | Move or resize the window | Drag it, or drag an edge |
 | Jump within a song | Drag the timing bar, or click a lyric |
 | Play another song | Type it in the search box and click a suggestion |
+| Play a song next | Search for it and click its queue button (a box over two lines), then press Next |
 | Go back from the search results | Press Esc |
 | Watch the video | Click the camera button; click it again for lyrics |
 | Float only the lyrics | Click the microphone button |

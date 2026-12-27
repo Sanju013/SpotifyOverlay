@@ -146,6 +146,11 @@
                             <Border Width="40" Height="40" Background="#2A302C" Margin="0,0,10,0">
                                 <Image Source="{Binding Cover}"/>
                             </Border>
+                            <Button DockPanel.Dock="Right" AutomationProperties.Name="Add to queue" Margin="6,0,0,0" Click="Queue_Click">
+                                <Path Width="16" Height="16" StrokeThickness="1.4" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      Data="M3,2 H13 A1.5,1.5 0 0 1 14.5,3.5 V5.5 A1.5,1.5 0 0 1 13,7 H3 A1.5,1.5 0 0 1 1.5,5.5 V3.5 A1.5,1.5 0 0 1 3,2 Z M1.5,10.5 H14.5 M1.5,14 H14.5"/>
+                            </Button>
                             <StackPanel VerticalAlignment="Center">
                                 <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                 <TextBlock Text="{Binding Artist}" Foreground="#C3CAC5" FontSize="12" TextTrimming="CharacterEllipsis"/>

@@ -499,6 +499,36 @@ public partial class MainWindow : Window
         else if (e.Key == Key.Escape) { Search.Clear(); Search.Focus(); }
     }
 
+    async void Queue_Click(object sender, RoutedEventArgs e)
+    {
+        var button = (Button)sender;
+        var song = (Song)button.DataContext;
+        var list = ResultList.ItemsSource;
+        button.IsEnabled = false;
+        string? problem = null;
+        try { await SpotifyApi.Queue(song, default); }
+        catch (UserMessageException ex) { problem = ex.Message; }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+        {
+            CheckConnection();
+            problem = _online ? "Couldn't connect. Try again." : "You're offline. Try again when you're back online.";
+        }
+        button.IsEnabled = true;
+        if (problem != null)
+        {
+            if (ResultList.ItemsSource != list) return; // the user has moved on
+            ResultList.ItemsSource = null;
+            ResultNote.Text = problem;
+            return;
+        }
+        object icon = button.Content;
+        button.Content = "\uE73E"; // tick
+        AutomationProperties.SetName(button, "Added to queue");
+        await Task.Delay(1500);
+        button.Content = icon;
+        AutomationProperties.SetName(button, "Add to queue");
+    }
+
     // Not retried: music starting by itself minutes later would be a surprise.
     void PlaySong(Song song) => RunSearch($"Playing {song.Title}…", retry: false, work: async ct =>
     {

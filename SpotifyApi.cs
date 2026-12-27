@@ -44,11 +44,20 @@ public static class SpotifyApi
     {
         // Playing inside the album lets the music go on after the song.
         var body = new { context_uri = song.AlbumUri, offset = new { uri = song.Uri } };
-        var r = await Send(HttpMethod.Put, "me/player/play", body, ct);
+        await Control(HttpMethod.Put, "me/player/play?", body, ct);
+    }
+
+    /// <summary>Plays the song after the current one and anything already queued.</summary>
+    public static Task Queue(Song song, CancellationToken ct) =>
+        Control(HttpMethod.Post, $"me/player/queue?uri={Uri.EscapeDataString(song.Uri)}&", null, ct);
+
+    static async Task Control(HttpMethod method, string path, object? body, CancellationToken ct)
+    {
+        var r = await Send(method, path, body, ct);
         if (r.StatusCode == HttpStatusCode.NotFound) // Spotify is open but idle, so name this PC
         {
             r.Dispose();
-            r = await Send(HttpMethod.Put, "me/player/play?device_id=" + await ThisPc(ct), body, ct);
+            r = await Send(method, path + "device_id=" + await ThisPc(ct), body, ct);
         }
         using (r) await Check(r, ct);
     }
