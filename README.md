@@ -72,6 +72,7 @@ The free key has a daily search limit.
 - The floating lyrics catch mouse clicks, including in the empty space around the text.
 - The volume bar changes Spotify's level in the Windows volume mixer, so Spotify's own slider does not move.
 - Not every song has lyrics, and some have lyrics without timing.
+- Without internet the overlay says you're offline. Controls keep working, and lyrics, searches and videos continue when the connection returns.
 - YouTube may show ads or ask you to sign in for some videos.
 
 ## Privacy

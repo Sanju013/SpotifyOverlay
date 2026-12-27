@@ -15,6 +15,7 @@ using System.Windows.Media.Imaging;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using Windows.Media.Control;
+using Windows.Networking.Connectivity;
 
 namespace SpotifyOverlay;
 
@@ -35,6 +36,9 @@ public partial class MainWindow : Window
     CancellationTokenSource _load = new(), _search = new();
     List<LyricLine> _lines = [];
     int _current = -1;
+    bool _online = true;
+    DateTime? _retryLyricsAt; // set while the current song's lyrics could not be fetched
+    Action? _retrySearch;     // the search or video that failed because of the connection
     TimeSpan _position;
     long _positionAt;
     bool _playing, _syncingSeek, _dragging;
@@ -109,6 +113,22 @@ public partial class MainWindow : Window
             ((TextBlock)LyricPanel.Children[i]).Foreground = _lines[i].Time == null || i == _current ? Lit : _dim;
     }
 
+    static bool HasInternet() => NetworkInformation.GetInternetConnectionProfile()?.GetNetworkConnectivityLevel()
+        is NetworkConnectivityLevel.InternetAccess or NetworkConnectivityLevel.ConstrainedInternetAccess;
+
+    void CheckConnection()
+    {
+        bool online = HasInternet();
+        if (online == _online) return;
+        _online = online;
+        OfflineNote.Visibility = online ? Visibility.Collapsed : Visibility.Visible;
+        if (!online) return;
+        if (_retryLyricsAt != null) _retryLyricsAt = DateTime.UtcNow;
+        var again = _retrySearch;
+        _retrySearch = null;
+        again?.Invoke();
+    }
+
     public async void Run()
     {
         for (int tick = 0; ; tick++)
@@ -117,6 +137,7 @@ public partial class MainWindow : Window
             // Listing processes is the dearest check, so every 2 seconds. The song is checked every second,
             // and the ticks between only move the lyrics.
             if (tick % 8 == 0) WatchSpotify();
+            if (OnScreen && tick % 8 == 0) CheckConnection();
             if (OnScreen && tick % 4 == 0)
             {
                 try { await Refresh(); }
@@ -183,7 +204,7 @@ public partial class MainWindow : Window
         Video.IsEnabled = _track != null || _videoOn;
 
         var level = IsVisible ? SpotifyVolume.Get(_pids) : null;
-        Volume.IsEnabled = level != null;
+        Volume.IsEnabled = _pids.Count > 0; // not "level != null": Spotify drops its audio for a moment after a jump
         if (level != null && !Volume.IsMouseCaptureWithin)
         {
             _syncingVolume = true;
@@ -193,17 +214,29 @@ public partial class MainWindow : Window
 
         var info = _session == null ? null : await _session.TryGetMediaPropertiesAsync();
         (string, string)? track = string.IsNullOrEmpty(info?.Title) ? null : (info.Artist, info.Title);
-        if (track == _track && SongTitle.Text != "") return;
+        if (track == _track && SongTitle.Text != "")
+        {
+            if (_online && track != null && DateTime.UtcNow >= _retryLyricsAt) StartLoad(info!);
+            return;
+        }
         _track = track;
         _soughtAt = default;
         CloseVideo();
         _load.Cancel();
-        _load = new();
+        _retryLyricsAt = null;
         SongTitle.Text = info?.Title is { Length: > 0 } t ? t : "Nothing playing";
         SongArtist.Text = info?.Artist is { Length: > 0 } a ? a : "Press play in Spotify";
         Art.ImageSource = null;
         ShowLines([]);
-        if (track != null) LoadTrack(_session!, info!.Artist, info.Title, _load.Token);
+        if (track != null) StartLoad(info!);
+    }
+
+    void StartLoad(GlobalSystemMediaTransportControlsSessionMediaProperties info)
+    {
+        _load.Cancel();
+        _load = new();
+        _retryLyricsAt = null;
+        LoadTrack(_session!, info.Artist, info.Title, _load.Token);
     }
 
     async void LoadTrack(GlobalSystemMediaTransportControlsSession session, string artist, string title, CancellationToken ct)
@@ -222,7 +255,9 @@ public partial class MainWindow : Window
         catch (Exception) when (ct.IsCancellationRequested) { } // a newer song took over
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
         {
-            ShowMessage("Couldn't reach the lyrics service");
+            CheckConnection();
+            _retryLyricsAt = DateTime.UtcNow.AddSeconds(10);
+            ShowMessage(_online ? "Couldn't reach the lyrics service. Trying again soon…" : "You're offline. Lyrics will load when you're back online.");
         }
         catch (COMException) { ShowMessage("Spotify stopped responding"); }
     }
@@ -302,8 +337,34 @@ public partial class MainWindow : Window
         else SeekTo(e.NewValue);
     }
 
+    // WPF only drags a slider by its small knob, so follow the mouse from anywhere on the bar.
+    void Slider_Down(object sender, MouseButtonEventArgs e)
+    {
+        var slider = (Slider)sender;
+        slider.Focus();
+        slider.CaptureMouse();
+        FollowMouse(slider, e);
+        e.Handled = true;
+    }
+
+    void Slider_Move(object sender, MouseEventArgs e)
+    {
+        if (((Slider)sender).IsMouseCaptured) FollowMouse((Slider)sender, e);
+    }
+
+    void Slider_Up(object sender, MouseButtonEventArgs e) => ((Slider)sender).ReleaseMouseCapture();
+
+    static void FollowMouse(Slider slider, MouseEventArgs e)
+    {
+        var track = (System.Windows.Controls.Primitives.Track)slider.Template.FindName("PART_Track", slider);
+        // Not Track.ValueFromPoint: it counts from where the knob was last drawn, so two quick moves overshoot.
+        double knob = track.Thumb.ActualWidth;
+        slider.Value = (e.GetPosition(track).X - knob / 2) / (track.ActualWidth - knob) * slider.Maximum;
+    }
+
     void Seek_Released(object sender, MouseButtonEventArgs e)
     {
+        Slider_Up(sender, e);
         if (!_dragging) return;
         _dragging = false;
         SeekTo(Seek.Value);
@@ -410,6 +471,7 @@ public partial class MainWindow : Window
     {
         if (Search.Text != "") return;
         _search.Cancel();
+        _retrySearch = null;
         ShowResults(false);
     }
 
@@ -424,16 +486,18 @@ public partial class MainWindow : Window
         else if (e.Key == Key.Escape) { Search.Clear(); Search.Focus(); }
     }
 
-    void PlaySong(Song song) => RunSearch($"Playing {song.Title}…", async ct =>
+    // Not retried: music starting by itself minutes later would be a surprise.
+    void PlaySong(Song song) => RunSearch($"Playing {song.Title}…", retry: false, work: async ct =>
     {
         await SpotifyApi.Play(song, ct);
         ct.ThrowIfCancellationRequested();
         Search.Clear();
     });
 
-    async void RunSearch(string note, Func<CancellationToken, Task> work)
+    async void RunSearch(string note, Func<CancellationToken, Task> work, bool retry = true)
     {
         _search.Cancel();
+        _retrySearch = null;
         _search = new();
         var ct = _search.Token;
         ResultList.ItemsSource = null;
@@ -444,7 +508,15 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             RemoveVideoView(); // it would cover the message
-            ResultNote.Text = ex is HttpRequestException or OperationCanceledException ? "Couldn't connect. Check your internet." : ex.Message;
+            if (ex is not (HttpRequestException or OperationCanceledException))
+            {
+                ResultNote.Text = ex.Message;
+                return;
+            }
+            CheckConnection();
+            ResultNote.Text = _online ? "Couldn't connect. Try again."
+                : retry ? "You're offline. This will continue when you're back online." : "You're offline. Try again when you're back online.";
+            if (retry) _retrySearch = () => RunSearch(note, work);
         }
     }
 
@@ -481,6 +553,15 @@ public partial class MainWindow : Window
                 a.Handled = true;
                 if (a.Uri.StartsWith("https://")) Process.Start(new ProcessStartInfo(a.Uri) { UseShellExecute = true })?.Dispose();
             };
+            // The page itself, or the YouTube player inside it, could not load.
+            void Loaded(object? _, CoreWebView2NavigationCompletedEventArgs a)
+            {
+                if (a.IsSuccess || a.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+                CheckConnection();
+                _retrySearch = () => view.CoreWebView2.Reload();
+            }
+            view.CoreWebView2.NavigationCompleted += Loaded;
+            view.CoreWebView2.FrameNavigationCompleted += Loaded;
             view.CoreWebView2.AddWebResourceRequestedFilter(YouTube.PlayerUrl + "*", CoreWebView2WebResourceContext.All);
             view.CoreWebView2.WebResourceRequested += (_, a) => a.Response = view.CoreWebView2.Environment.CreateWebResourceResponse(
                 new MemoryStream(System.Text.Encoding.UTF8.GetBytes(YouTube.PlayerHtml(id!))), 200, "OK", "Content-Type: text/html; charset=utf-8");
@@ -506,6 +587,7 @@ public partial class MainWindow : Window
     {
         if (!_videoOn) return;
         _search.Cancel();
+        _retrySearch = null;
         RemoveVideoView();
         _pausedForVideo = _pauseSeen = false;
         SetVideoOn(false);

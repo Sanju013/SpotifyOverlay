@@ -92,6 +92,8 @@
             <StackPanel VerticalAlignment="Center">
                 <TextBlock x:Name="SongTitle" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                 <TextBlock x:Name="SongArtist" Foreground="#9AA39D" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                <TextBlock x:Name="OfflineNote" Text="You're offline" Foreground="#FFC857" FontSize="12" FontWeight="SemiBold"
+                           Margin="0,2,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
             </StackPanel>
         </DockPanel>
 
@@ -157,8 +159,8 @@
         <DockPanel x:Name="SeekBar" Grid.Row="3" Margin="0,0,0,4">
             <TextBlock x:Name="Elapsed" Text="0:00" Foreground="#9AA39D" FontSize="12" MinWidth="34" VerticalAlignment="Center"/>
             <TextBlock x:Name="Length" DockPanel.Dock="Right" Text="0:00" Foreground="#9AA39D" FontSize="12" MinWidth="34" TextAlignment="Right" VerticalAlignment="Center"/>
-            <Slider x:Name="Seek" AutomationProperties.Name="Song position" SmallChange="5" LargeChange="10" IsMoveToPointEnabled="True"
-                    Height="20" VerticalAlignment="Center" ValueChanged="Seek_Changed" PreviewMouseLeftButtonUp="Seek_Released"/>
+            <Slider x:Name="Seek" AutomationProperties.Name="Song position" SmallChange="5" LargeChange="10" Height="20" VerticalAlignment="Center"
+                    ValueChanged="Seek_Changed" PreviewMouseLeftButtonDown="Slider_Down" MouseMove="Slider_Move" MouseLeftButtonUp="Seek_Released"/>
         </DockPanel>
 
         <DockPanel Grid.Row="4">
@@ -174,7 +176,8 @@
             <TextBlock Text="&#xE767;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Foreground="#9AA39D"
                        VerticalAlignment="Center" Margin="8,0,8,0"/>
             <Slider x:Name="Volume" AutomationProperties.Name="Spotify volume" Maximum="100" SmallChange="2" LargeChange="10"
-                    IsMoveToPointEnabled="True" Height="20" VerticalAlignment="Center" ValueChanged="Volume_Changed"/>
+                    Height="20" VerticalAlignment="Center" ValueChanged="Volume_Changed"
+                    PreviewMouseLeftButtonDown="Slider_Down" MouseMove="Slider_Move" MouseLeftButtonUp="Slider_Up"/>
         </DockPanel>
     </Grid>
 </Window>
