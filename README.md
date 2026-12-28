@@ -60,6 +60,7 @@ The free key has a daily search limit.
 | Play another song | Type it in the search box and click a suggestion |
 | Play a song next | Search for it and click its queue button (a box over two lines), then press Next. A tick shows it was added |
 | Go back from the search results | Press Esc |
+| Fix lyrics that run late or early | Right-click the player or the floating lyrics and pick sooner or later, 0.5 seconds per click. It is remembered for that song |
 | Watch the video | Click the camera button; click it again for lyrics |
 | Float only the lyrics | Click the microphone button |
 | Leave floating lyrics | Hover over them and click **Back to player** |

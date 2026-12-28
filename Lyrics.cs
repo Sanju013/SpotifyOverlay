@@ -57,6 +57,7 @@ public static partial class Lyrics
         .Where(t => !string.IsNullOrEmpty(t.SyncedLyrics) || !string.IsNullOrEmpty(t.PlainLyrics))
         .Where(t => duration == TimeSpan.Zero || Math.Abs((t.Duration ?? 0) - duration.TotalSeconds) <= 4)
         .OrderBy(t => string.IsNullOrEmpty(t.SyncedLyrics))
+        .ThenBy(t => duration == TimeSpan.Zero ? 0 : Math.Abs((t.Duration ?? 0) - duration.TotalSeconds))
         .FirstOrDefault();
 
     /// <summary>"Yellow - Remastered 2011" and "Song (feat. X)" become "Yellow" and "Song".</summary>
@@ -103,6 +104,9 @@ public static partial class Lyrics
         var plain = new Track(200, false, "a", null);
         var synced = new Track(202, false, "a", "b");
         Check(Pick([other, plain, synced], TimeSpan.FromSeconds(200)) == synced, "prefers synced of right length");
+        var closer = new Track(199, false, "a", "c");
+        Check(Pick([synced, closer], TimeSpan.FromSeconds(200)) == closer, "prefers the closest length");
+        Check(Pick([synced, closer], TimeSpan.Zero) == synced, "keeps the order when the length is unknown");
         Check(Pick([other], TimeSpan.FromSeconds(200)) == null, "rejects wrong length");
     }
 }

@@ -28,6 +28,11 @@ public partial class MainWindow : Window
     static readonly DependencyProperty ScrollProperty = DependencyProperty.Register("Scroll", typeof(double), typeof(MainWindow),
         new PropertyMetadata(0.0, (d, e) => ((MainWindow)d).LyricScroll.ScrollToVerticalOffset((double)e.NewValue)));
 
+    // Lines light up slightly early, to make up for the time between ticks and the scrolling.
+    static readonly TimeSpan Lead = TimeSpan.FromMilliseconds(200);
+    static readonly string TimingFile = Path.Combine(SpotifyApi.Folder, "lyrics-timing.json");
+    readonly Dictionary<string, double> _timing = LoadTiming(); // seconds sooner, for songs the user corrected
+
     GlobalSystemMediaTransportControlsSessionManager? _manager;
     GlobalSystemMediaTransportControlsSession? _session;
     HashSet<int> _pids = [];
@@ -51,7 +56,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        _float = new LyricsWindow(ShowPlayer, JumpToLyric);
+        _float = new LyricsWindow(ShowPlayer, JumpToLyric) { ContextMenu = ContextMenu };
         var area = SystemParameters.WorkArea;
         // Half the width by half the height keeps the window within 25% of the screen.
         MaxWidth = area.Width / 2;
@@ -385,7 +390,31 @@ public partial class MainWindow : Window
     void JumpToLyric(object clicked)
     {
         int i = clicked is TextBlock line ? LyricPanel.Children.IndexOf(line) : -1;
-        if (i >= 0 && Seek.IsEnabled && _lines[i].Time is { } time) SeekTo(time.TotalSeconds);
+        if (i >= 0 && Seek.IsEnabled && _lines[i].Time is { } time) SeekTo(Math.Max(0, (time - Shift).TotalSeconds));
+    }
+
+    string TimingKey => $"{_track?.Artist}\n{_track?.Title}";
+    TimeSpan Shift => TimeSpan.FromSeconds(_timing.GetValueOrDefault(TimingKey));
+
+    void Timing_Click(object sender, RoutedEventArgs e)
+    {
+        if (_track == null) return;
+        double seconds = Shift.TotalSeconds + (sender == Sooner ? 0.5 : -0.5);
+        if (seconds == 0) _timing.Remove(TimingKey);
+        else _timing[TimingKey] = seconds;
+        HighlightLyric();
+        try
+        {
+            Directory.CreateDirectory(SpotifyApi.Folder);
+            File.WriteAllText(TimingFile, JsonSerializer.Serialize(_timing));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // still applies until the overlay quits
+    }
+
+    static Dictionary<string, double> LoadTiming()
+    {
+        try { return File.Exists(TimingFile) ? JsonSerializer.Deserialize<Dictionary<string, double>>(File.ReadAllText(TimingFile)) ?? [] : []; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return []; }
     }
 
     void SeekTo(double seconds)
@@ -400,7 +429,7 @@ public partial class MainWindow : Window
     void HighlightLyric()
     {
         if (_session == null || _lines.Count == 0 || _lines[0].Time == null) return;
-        var position = Position;
+        var position = Position + Shift + Lead;
         int now = _lines.FindLastIndex(l => l.Time <= position);
         if (now == _current) return;
         if (_current >= 0) ((TextBlock)LyricPanel.Children[_current]).Foreground = _dim;

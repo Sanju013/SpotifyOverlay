@@ -10,6 +10,9 @@
     </WindowChrome.WindowChrome>
     <Window.ContextMenu>
         <ContextMenu>
+            <MenuItem x:Name="Sooner" Header="Lyrics are late: show 0.5 s sooner" StaysOpenOnClick="True" Click="Timing_Click"/>
+            <MenuItem x:Name="Later" Header="Lyrics are early: show 0.5 s later" StaysOpenOnClick="True" Click="Timing_Click"/>
+            <Separator/>
             <MenuItem Header="Quit until next sign-in" Click="Quit_Click"/>
         </ContextMenu>
     </Window.ContextMenu>
